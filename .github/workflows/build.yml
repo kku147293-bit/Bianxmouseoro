@@ -1,4 +1,3 @@
-
 name: Build Hexon Tools Pro v1.3.4 APK
 
 on:
@@ -7,9 +6,13 @@ on:
       - main
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
       - name: Checkout Source
@@ -18,56 +21,67 @@ jobs:
       - name: Unzip Hexon Tools Pro Project
         shell: bash
         run: |
-          set -e
+          set -euo pipefail
           ZIP="HexonToolsPro-v1_3_4.zip"
 
-          if [ ! -f "$ZIP" ]; then
+          if [[ ! -f "$ZIP" ]]; then
             echo "::error::Project ZIP not found: $ZIP"
-            echo "Available ZIP files:"
-            find . -maxdepth 2 -name '*.zip'
+            find . -maxdepth 3 -type f -name '*.zip' -print
             exit 1
           fi
 
-          echo "Memakai zip: $ZIP"
+          mkdir -p project
           unzip -q "$ZIP" -d project
+
+          SETTINGS="$(find project -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)"
+          if [[ -z "$SETTINGS" ]]; then
+            echo "::error::Gradle settings file not found in ZIP"
+            find project -maxdepth 4 -type f -print | head -100
+            exit 1
+          fi
+
+          PROJECT_DIR="$(dirname "$SETTINGS")"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Project directory: $PROJECT_DIR"
+
+          # ZIP timestamps can be ahead of the runner clock. Normalize source
+          # timestamps so Ninja/CMake does not repeatedly regenerate build.ninja.
+          find project -type f -exec touch {} +
+
+          # Never reuse native build state extracted from a previous/local build.
+          find project -type d \( -name .cxx -o -name .externalNativeBuild \) -prune -exec rm -rf {} +
+          find project -type d -name build -prune -exec rm -rf {} +
 
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK and CMake
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager --install "ndk;26.1.10909125" "cmake;3.22.1"
+          yes | sdkmanager --licenses >/dev/null || true
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.7"
 
       - name: Build Debug APK
         id: build
-        continue-on-error: true
         shell: bash
         run: |
-          set -o pipefail
-
-          SETTINGS=$(find project -type f \( \
-            -name settings.gradle \
-            -o -name settings.gradle.kts \
-          \) | head -n 1)
-
-          if [ -z "$SETTINGS" ]; then
-            echo "::error::Gradle project not found in ZIP!"
-            find project -maxdepth 4 -type f | head -100
-            exit 1
-          fi
-
-          PROJECT_DIR=$(dirname "$SETTINGS")
-          echo "Project directory: $PROJECT_DIR"
-
+          set +e
           cd "$PROJECT_DIR"
 
-          gradle --no-daemon --max-workers=1 --console=plain --info \
+          gradle --no-daemon --max-workers=1 --console=plain \
             -Pkotlin.compiler.execution.strategy=in-process \
-            assembleDebug --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+            clean assembleDebug --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
 
           BUILD_STATUS=${PIPESTATUS[0]}
           echo "build_status=$BUILD_STATUS" >> "$GITHUB_OUTPUT"
@@ -80,13 +94,11 @@ jobs:
           {
             echo "## Build diagnostics"
             echo '```text'
-
-            if [ -f build.log ]; then
-              grep -E '(^e: |^w: |error:|What went wrong:|Compilation error|Could not |Execution failed)' build.log | tail -100 || tail -100 build.log
+            if [[ -f build.log ]]; then
+              grep -E '(^e: |^w: |error:|What went wrong:|Compilation error|Could not |Execution failed|ninja: error:)' build.log | tail -120 || tail -120 build.log
             else
               echo "build.log was not created"
             fi
-
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -99,24 +111,18 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-      - name: Rename APK
+      - name: Collect APK
         if: steps.build.outputs.build_status == '0'
         shell: bash
         run: |
-          set -e
-
-          mkdir -p "$GITHUB_WORKSPACE/out"
-
-          APK=$(find project -type f \
-            -path '*/app/build/outputs/apk/debug/*.apk' \
-            -print -quit)
-
-          if [ -z "$APK" ]; then
-            echo "::error::APK file not found!"
+          set -euo pipefail
+          mkdir -p out
+          APK="$(find "$PROJECT_DIR" -type f -path '*/app/build/outputs/apk/debug/*.apk' -print -quit)"
+          if [[ -z "$APK" ]]; then
+            echo "::error::Debug APK not found after successful Gradle build"
             exit 1
           fi
-
-          cp "$APK" "$GITHUB_WORKSPACE/out/Hexon Tools Pro v1.3.4.apk"
+          cp "$APK" "out/Hexon Tools Pro v1.3.4.apk"
 
       - name: Upload Hexon Tools Pro APK
         if: steps.build.outputs.build_status == '0'
@@ -129,4 +135,5 @@ jobs:
 
       - name: Fail Job If Build Failed
         if: steps.build.outputs.build_status != '0'
+        shell: bash
         run: exit 1
