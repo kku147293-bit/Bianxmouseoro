@@ -11,11 +11,8 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
-    env:
-      ANDROID_HOME: /usr/local/lib/android/sdk
-      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
 
     steps:
       - name: Checkout Source
@@ -40,42 +37,31 @@ jobs:
           find project -type d \( -name .cxx -o -name .externalNativeBuild \) -prune -exec rm -rf {} +
           find project -type d -name build -prune -exec rm -rf {} +
 
+          # local.properties di ZIP menunjuk ke SDK Termux; ganti dengan SDK runner
+          echo "sdk.dir=$ANDROID_HOME" > "$PROJECT_DIR/local.properties"
+
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-          cache: gradle
 
-      # GitHub ubuntu-latest already includes Android SDK. Avoid setup-android:
-      # its sdkmanager update/list phase is the step that failed in the previous run.
       - name: Prepare Android SDK
         shell: bash
         run: |
           set -euo pipefail
-          if [[ ! -d "$ANDROID_HOME" ]]; then
-            echo "::error::Android SDK directory not found: $ANDROID_HOME"
-            exit 1
-          fi
-
           SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit)"
-          if [[ -z "$SDKMANAGER" ]]; then
-            echo "::error::sdkmanager not found under $ANDROID_HOME/cmdline-tools"
-            find "$ANDROID_HOME" -maxdepth 4 -type f -name sdkmanager -print
-            exit 1
-          fi
+          [[ -n "$SDKMANAGER" ]] || { echo "::error::sdkmanager not found"; exit 1; }
 
-          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
-          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
-          echo "Using sdkmanager: $SDKMANAGER"
-          "$SDKMANAGER" --version
-
-          # Accept SDK licenses, then install the native toolchain required by CMake.
           yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" --install "ndk;26.1.10909125" "cmake;3.22.1"
+          "$SDKMANAGER" --install "platforms;android-35" "build-tools;34.0.0" \
+            "ndk;26.1.10909125" "cmake;3.22.1"
 
+      # Wajib 8.7: Gradle bawaan runner versi 9.x tidak cocok dengan AGP 8.5.2
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
 
       - name: Build Debug APK
         id: build
@@ -115,7 +101,6 @@ jobs:
           retention-days: 7
 
       - name: Collect APK
-        if: steps.build.outputs.build_status == '0'
         shell: bash
         run: |
           set -euo pipefail
@@ -125,15 +110,9 @@ jobs:
           cp "$APK" "out/Hexon Tools Pro v1.3.4.apk"
 
       - name: Upload Hexon Tools Pro APK
-        if: steps.build.outputs.build_status == '0'
         uses: actions/upload-artifact@v4
         with:
           name: HexonToolsPro-v1_3_4-debug
           path: out/Hexon Tools Pro v1.3.4.apk
           if-no-files-found: error
           retention-days: 14
-
-      - name: Fail Job If Build Failed
-        if: steps.build.outputs.build_status != '0'
-        shell: bash
-        run: exit 1
