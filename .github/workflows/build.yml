@@ -22,7 +22,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ZIP="HexonToolsPro-v1_3_4.zip"
+          ZIP="Hexon_dashboard_Bianx.zip"
           [[ -f "$ZIP" ]] || { echo "::error::Project ZIP not found: $ZIP"; find . -maxdepth 3 -name '*.zip'; exit 1; }
 
           mkdir -p project
