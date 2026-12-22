@@ -40,6 +40,10 @@ jobs:
           # local.properties di ZIP menunjuk ke SDK Termux; ganti dengan SDK runner
           echo "sdk.dir=$ANDROID_HOME" > "$PROJECT_DIR/local.properties"
 
+          # Perbaikan error sintaks di InputDeviceMonitor.kt baris 85
+          sed -i 's/!address\.isNullOrBlank()/address?.isNotBlank() == true/' \
+            "$PROJECT_DIR/app/src/main/java/com/hexon/mobilecontrol/inputdevice/InputDeviceMonitor.kt"
+
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
