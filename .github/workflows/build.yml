@@ -1,122 +1,101 @@
-name: Build Hexon Tools Pro v1.3.4 APK
+name: Build Hexon Tools Pro APK
 
 on:
   push:
-    branches:
-      - main
+    branches: [ main ]
   workflow_dispatch:
-
-permissions:
-  contents: read
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout Source
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
       - name: Unzip Hexon Tools Pro Project
-        shell: bash
         run: |
-          set -euo pipefail
-          ZIP="Hexon_dashboard_Bianx.zip"
-          [[ -f "$ZIP" ]] || { echo "::error::Project ZIP not found: $ZIP"; find . -maxdepth 3 -name '*.zip'; exit 1; }
-
-          mkdir -p project
+          set -e
+          if [ -f HexonToolsPro_v1_3_1.zip ]; then ZIP=HexonToolsPro_v1_3_1.zip; else ZIP=$(find . -maxdepth 1 -name '*.zip' -print -quit); fi
+          if [ -z "$ZIP" ]; then echo "::error::Project ZIP not found"; exit 1; fi
+          echo "Memakai zip: $ZIP"
           unzip -q "$ZIP" -d project
-
-          SETTINGS="$(find project -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)"
-          [[ -n "$SETTINGS" ]] || { echo "::error::Gradle settings file not found"; exit 1; }
-
-          PROJECT_DIR="$(dirname "$SETTINGS")"
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          find project -type f -exec touch {} +
-          find project -type d \( -name .cxx -o -name .externalNativeBuild \) -prune -exec rm -rf {} +
-          find project -type d -name build -prune -exec rm -rf {} +
-
-          # local.properties di ZIP menunjuk ke SDK Termux; ganti dengan SDK runner
-          echo "sdk.dir=$ANDROID_HOME" > "$PROJECT_DIR/local.properties"
-
-          # Perbaikan error sintaks di InputDeviceMonitor.kt baris 85
-          sed -i 's/!address\.isNullOrBlank()/address?.isNotBlank() == true/' \
-            "$PROJECT_DIR/app/src/main/java/com/hexon/mobilecontrol/inputdevice/InputDeviceMonitor.kt"
 
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: 17
 
-      - name: Prepare Android SDK
-        shell: bash
-        run: |
-          set -euo pipefail
-          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit)"
-          [[ -n "$SDKMANAGER" ]] || { echo "::error::sdkmanager not found"; exit 1; }
-
-          yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" --install "platforms;android-35" "build-tools;34.0.0" \
-            "ndk;26.1.10909125" "cmake;3.22.1"
-
-      # Wajib 8.7: Gradle bawaan runner versi 9.x tidak cocok dengan AGP 8.5.2
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.7'
+          gradle-version: "8.7"
 
       - name: Build Debug APK
         id: build
+        continue-on-error: true
         shell: bash
         run: |
-          set +e
+          set -o pipefail
+          SETTINGS=$(find project -type f \( -name settings.gradle -o -name settings.gradle.kts \) | head -n 1)
+          if [ -z "$SETTINGS" ]; then
+            echo "::error::Gradle project not found in zip!"
+            exit 1
+          fi
+          PROJECT_DIR=$(dirname "$SETTINGS")
+          echo "Project directory: $PROJECT_DIR"
           cd "$PROJECT_DIR"
-          gradle --no-daemon --max-workers=1 --console=plain \
+          gradle --no-daemon --max-workers=1 --console=plain --info \
             -Pkotlin.compiler.execution.strategy=in-process \
-            clean assembleDebug --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+            assembleDebug --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
           BUILD_STATUS=${PIPESTATUS[0]}
           echo "build_status=$BUILD_STATUS" >> "$GITHUB_OUTPUT"
           exit "$BUILD_STATUS"
 
-      - name: Show Build Diagnostics
+      - name: Show build diagnostics
         if: always()
         shell: bash
         run: |
           {
             echo "## Build diagnostics"
             echo '```text'
-            if [[ -f build.log ]]; then
-              grep -E '(^e: |^w: |error:|What went wrong:|Compilation error|Could not |Execution failed|ninja: error:)' build.log | tail -120 || tail -120 build.log
+            if [ -f build.log ]; then
+              grep -E '(^e: |^w: |error:|What went wrong:|Compilation error|Could not |Execution failed)' build.log | tail -100 || tail -100 build.log
             else
               echo "build.log was not created"
             fi
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload Full Build Log
+      - name: Upload full build log
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: HexonToolsPro-build-log
+          name: build-log
           path: build.log
           if-no-files-found: warn
           retention-days: 7
 
-      - name: Collect APK
+      - name: Rename APK
+        if: steps.build.outputs.build_status == '0'
         shell: bash
         run: |
-          set -euo pipefail
-          mkdir -p out
-          APK="$(find "$PROJECT_DIR" -type f -path '*/app/build/outputs/apk/debug/*.apk' -print -quit)"
-          [[ -n "$APK" ]] || { echo "::error::Debug APK not found"; exit 1; }
-          cp "$APK" "out/Hexon Tools Pro v1.3.4.apk"
+          set -e
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          APK=$(find project -path '*app/build/outputs/apk/debug/*.apk' -print -quit)
+          test -n "$APK"
+          for n in adb datastore_shared_counter Hexon_library HexonX_library inputevent starter; do
+            unzip -l "$APK" | grep "lib/arm64-v8a/lib$n.so"
+          done
+          cp "$APK" "$GITHUB_WORKSPACE/out/Hexon Tools Pro.apk"
 
       - name: Upload Hexon Tools Pro APK
+        if: steps.build.outputs.build_status == '0'
         uses: actions/upload-artifact@v4
         with:
-          name: HexonToolsPro-v1_3_4-debug
-          path: out/Hexon Tools Pro v1.3.4.apk
-          if-no-files-found: error
-          retention-days: 14
+          name: HexonToolsPro-debug
+          path: out/Hexon Tools Pro.apk
+
+      - name: Fail job if build failed
+        if: steps.build.outputs.build_status != '0'
+        run: exit 1
