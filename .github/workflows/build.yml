@@ -31,7 +31,7 @@ jobs:
         with:
           gradle-version: "8.7"
 
-      - name: Build Debug APK
+      - name: Build Release APK
         id: build
         continue-on-error: true
         shell: bash
@@ -45,9 +45,12 @@ jobs:
           PROJECT_DIR=$(dirname "$SETTINGS")
           echo "Project directory: $PROJECT_DIR"
           cd "$PROJECT_DIR"
-          gradle --no-daemon --max-workers=1 --console=plain --info \
+          # Proyek tidak menyertakan wrapper: buat dulu, lalu build lewat ./gradlew
+          gradle --no-daemon wrapper --gradle-version 8.7
+          chmod +x gradlew
+          ./gradlew --no-daemon --max-workers=1 --console=plain --info \
             -Pkotlin.compiler.execution.strategy=in-process \
-            assembleDebug --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+            assembleRelease --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
           BUILD_STATUS=${PIPESTATUS[0]}
           echo "build_status=$BUILD_STATUS" >> "$GITHUB_OUTPUT"
           exit "$BUILD_STATUS"
@@ -60,7 +63,7 @@ jobs:
             echo "## Build diagnostics"
             echo '```text'
             if [ -f build.log ]; then
-              grep -E '(^e: |^w: |error:|What went wrong:|Compilation error|Could not |Execution failed)' build.log | tail -100 || tail -100 build.log
+              grep -E '(^e: |^w: |error:|Missing class|R8:|Lint found|What went wrong:|Compilation error|Could not |Execution failed)' build.log | tail -100 || tail -100 build.log
             else
               echo "build.log was not created"
             fi
@@ -82,9 +85,9 @@ jobs:
         run: |
           set -e
           mkdir -p "$GITHUB_WORKSPACE/out"
-          APK=$(find project -path '*app/build/outputs/apk/debug/*.apk' -print -quit)
+          APK=$(find project -path '*app/build/outputs/apk/release/*.apk' -print -quit)
           test -n "$APK"
-          for n in adb datastore_shared_counter Hexon_library HexonX_library inputevent starter; do
+          for n in adb datastore_shared_counter Hexon_library HexonX_library inputevent starter hexon_engine; do
             unzip -l "$APK" | grep "lib/arm64-v8a/lib$n.so"
           done
           cp "$APK" "$GITHUB_WORKSPACE/out/Hexon Tools Pro.apk"
@@ -93,8 +96,17 @@ jobs:
         if: steps.build.outputs.build_status == '0'
         uses: actions/upload-artifact@v4
         with:
-          name: HexonToolsPro-debug
+          name: HexonToolsPro-release
           path: out/Hexon Tools Pro.apk
+
+      # Simpan per build: dipakai untuk membaca stack trace APK yang diobfuskasi R8
+      - name: Upload R8 mapping
+        if: steps.build.outputs.build_status == '0'
+        uses: actions/upload-artifact@v4
+        with:
+          name: r8-mapping
+          path: project/**/app/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: warn
 
       - name: Fail job if build failed
         if: steps.build.outputs.build_status != '0'
